@@ -1,0 +1,21 @@
+{
+  "name": "jano-plugin-json",
+  "version": "1.0.0",
+  "description": "JSON syntax highlighting and formatting plugin for jano editor",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=node --outfile=dist/index.js"
+  },
+  "devDependencies": {
+    "@jano-editor/plugin-types": "^1.0.0-alpha.1",
+    "esbuild": "^0.24.0"
+  },
+  "license": "MIT",
+  "author": "jano-editor",
+  "homepage": "https://github.com/jano-editor/plugin-json",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jano-editor/plugin-json.git"
+  }
+}
