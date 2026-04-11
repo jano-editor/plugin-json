@@ -1,4 +1,9 @@
-import type { LanguagePlugin, PluginContext, EditResult } from "@jano-editor/plugin-types";
+import type {
+  LanguagePlugin,
+  PluginContext,
+  EditResult,
+  CompletionItem,
+} from "@jano-editor/plugin-types";
 
 interface Diagnostic {
   line: number;
@@ -8,9 +13,47 @@ interface Diagnostic {
   message: string;
 }
 
-const TAB_SIZE = 2;
-
 const keywords = ["true", "false", "null"];
+
+// common package.json keys
+const packageJsonKeys: CompletionItem[] = [
+  { label: "name", kind: "property", detail: "pkg" },
+  { label: "version", kind: "property", detail: "pkg" },
+  { label: "description", kind: "property", detail: "pkg" },
+  { label: "main", kind: "property", detail: "pkg" },
+  { label: "type", kind: "property", detail: "pkg" },
+  { label: "scripts", kind: "property", detail: "pkg" },
+  { label: "dependencies", kind: "property", detail: "pkg" },
+  { label: "devDependencies", kind: "property", detail: "pkg" },
+  { label: "peerDependencies", kind: "property", detail: "pkg" },
+  { label: "private", kind: "property", detail: "pkg" },
+  { label: "license", kind: "property", detail: "pkg" },
+  { label: "author", kind: "property", detail: "pkg" },
+  { label: "repository", kind: "property", detail: "pkg" },
+  { label: "homepage", kind: "property", detail: "pkg" },
+  { label: "keywords", kind: "property", detail: "pkg" },
+  { label: "files", kind: "property", detail: "pkg" },
+  { label: "bin", kind: "property", detail: "pkg" },
+  { label: "exports", kind: "property", detail: "pkg" },
+  { label: "engines", kind: "property", detail: "pkg" },
+];
+
+// common tsconfig.json keys
+const tsconfigKeys: CompletionItem[] = [
+  { label: "compilerOptions", kind: "property", detail: "ts" },
+  { label: "include", kind: "property", detail: "ts" },
+  { label: "exclude", kind: "property", detail: "ts" },
+  { label: "extends", kind: "property", detail: "ts" },
+  { label: "target", kind: "property", detail: "ts" },
+  { label: "module", kind: "property", detail: "ts" },
+  { label: "strict", kind: "property", detail: "ts" },
+  { label: "outDir", kind: "property", detail: "ts" },
+  { label: "rootDir", kind: "property", detail: "ts" },
+  { label: "declaration", kind: "property", detail: "ts" },
+  { label: "esModuleInterop", kind: "property", detail: "ts" },
+  { label: "skipLibCheck", kind: "property", detail: "ts" },
+  { label: "moduleResolution", kind: "property", detail: "ts" },
+];
 
 const plugin: LanguagePlugin = {
   name: "JSON",
@@ -26,31 +69,60 @@ const plugin: LanguagePlugin = {
   },
 
   onCursorAction(ctx: PluginContext): EditResult | null {
-    if (!ctx.action || ctx.action.type !== "newline") return null;
+    if (!ctx.action) return null;
 
     const cursor = ctx.action.cursor;
     const curLine = cursor.position.line;
+    const tabSize = ctx.settings.tabSize;
+
+    // auto-dedent when typing } or ]
+    if (ctx.action.type === "char" && (ctx.action.char === "}" || ctx.action.char === "]")) {
+      const line = ctx.lines[curLine];
+      // only dedent if line is just whitespace + the bracket
+      if (/^\s+[\}\]]$/.test(line)) {
+        // find matching indent: scan upward for the opening bracket
+        let depth = 1;
+        for (let i = curLine - 1; i >= 0; i--) {
+          const trimmed = ctx.lines[i].trim();
+          for (let j = trimmed.length - 1; j >= 0; j--) {
+            if (trimmed[j] === "}" || trimmed[j] === "]") depth++;
+            if (trimmed[j] === "{" || trimmed[j] === "[") depth--;
+            if (depth === 0) {
+              const openMatch = ctx.lines[i].match(/^(\s*)/);
+              const openIndent = openMatch ? openMatch[1] : "";
+              return {
+                edits: [{
+                  range: { start: { line: curLine, col: 0 }, end: { line: curLine, col: line.length } },
+                  text: openIndent + ctx.action.char,
+                }],
+                cursors: [{ position: { line: curLine, col: openIndent.length + 1 }, anchor: null }],
+              };
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    // auto-indent on newline
+    if (ctx.action.type !== "newline") return null;
+
     const prevLine = curLine > 0 ? ctx.lines[curLine - 1] : "";
     const currentLine = ctx.lines[curLine] || "";
     const prevTrimmed = prevLine.trimEnd();
 
-    // get base indent from previous line
     const match = prevLine.match(/^(\s*)/);
     let indent = match ? match[1] : "";
 
-    // after { or [ → increase indent
     if (prevTrimmed.endsWith("{") || prevTrimmed.endsWith("[")) {
-      indent += " ".repeat(TAB_SIZE);
+      indent += " ".repeat(tabSize);
 
-      // if closing bracket is on current line (cursor was between {} or [])
       const currentTrimmed = currentLine.trim();
       if (currentTrimmed === "}" || currentTrimmed === "]") {
-        const closingIndent = indent.substring(TAB_SIZE);
+        const closingIndent = indent.substring(tabSize);
         return {
           edits: [
-            // indent for new content line
             { range: { start: { line: curLine, col: 0 }, end: { line: curLine, col: 0 } }, text: indent },
-            // fix closing bracket indent + add newline before it
             {
               range: {
                 start: { line: curLine, col: indent.length },
@@ -64,9 +136,6 @@ const plugin: LanguagePlugin = {
       }
     }
 
-    // after line ending with comma → same indent
-    // after : → same indent (value on same line)
-
     if (indent.length === 0) return null;
 
     return {
@@ -78,31 +147,73 @@ const plugin: LanguagePlugin = {
     };
   },
 
+  onComplete(ctx: PluginContext): CompletionItem[] | null {
+    const items: CompletionItem[] = [];
+    const seen = new Set<string>();
+
+    // detect file type from name
+    const isPackageJson = ctx.fileName === "package.json";
+    const isTsconfig = ctx.fileName.startsWith("tsconfig");
+
+    if (isPackageJson) {
+      for (const item of packageJsonKeys) {
+        if (!seen.has(item.label)) {
+          seen.add(item.label);
+          items.push(item);
+        }
+      }
+    }
+    if (isTsconfig) {
+      for (const item of tsconfigKeys) {
+        if (!seen.has(item.label)) {
+          seen.add(item.label);
+          items.push(item);
+        }
+      }
+    }
+
+    // collect existing keys from the file as completion candidates
+    for (const line of ctx.lines) {
+      const keyMatch = line.match(/^\s*"([^"]+)"\s*:/);
+      if (keyMatch && !seen.has(keyMatch[1])) {
+        seen.add(keyMatch[1]);
+        items.push({ label: keyMatch[1], kind: "property" });
+      }
+    }
+
+    // keywords
+    for (const kw of keywords) {
+      if (!seen.has(kw)) {
+        items.push({ label: kw, kind: "keyword" });
+      }
+    }
+
+    return items.length > 0 ? items : null;
+  },
+
   onFormat(ctx: PluginContext): EditResult | null {
-    // try JSON.parse first for perfect formatting
     const raw = ctx.lines.join("\n");
+    const tabSize = ctx.settings.tabSize;
     try {
       const parsed = JSON.parse(raw);
-      const formatted = JSON.stringify(parsed, null, TAB_SIZE);
+      const formatted = JSON.stringify(parsed, null, tabSize);
       return {
         replaceAll: formatted.split("\n"),
         cursors: [{ position: ctx.cursors[0].position, anchor: null }],
       };
     } catch {
-      // fallback: bracket-based indent formatter (works with invalid JSON too)
       return formatByBrackets(ctx);
     }
   },
+
   onValidate(lines: readonly string[]): Diagnostic[] {
     const diagnostics: Diagnostic[] = [];
     const raw = lines.join("\n");
 
-    // try JSON.parse for exact error location
     try {
       JSON.parse(raw);
     } catch (err) {
       if (err instanceof SyntaxError) {
-        // extract position from error message
         const posMatch = err.message.match(/position\s+(\d+)/i);
         const lineColMatch = err.message.match(/line\s+(\d+)\s+column\s+(\d+)/i);
 
@@ -129,21 +240,14 @@ const plugin: LanguagePlugin = {
             charCount += lines[i].length + 1;
           }
         } else {
-          diagnostics.push({
-            line: 0,
-            col: 0,
-            severity: "error",
-            message: err.message,
-          });
+          diagnostics.push({ line: 0, col: 0, severity: "error", message: err.message });
         }
       }
     }
 
-    // additional checks: trailing commas, common issues
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
 
-      // trailing comma before closing bracket
       if (trimmed === "," && i + 1 < lines.length) {
         const nextTrimmed = lines[i + 1].trim();
         if (nextTrimmed.startsWith("}") || nextTrimmed.startsWith("]")) {
@@ -156,7 +260,6 @@ const plugin: LanguagePlugin = {
         }
       }
 
-      // line ends with comma and next line closes
       if (trimmed.endsWith(",") && i + 1 < lines.length) {
         const nextTrimmed = lines[i + 1].trim();
         if (nextTrimmed === "}" || nextTrimmed === "]" || nextTrimmed === "}," || nextTrimmed === "],") {
@@ -176,28 +279,25 @@ const plugin: LanguagePlugin = {
 
 function formatByBrackets(ctx: PluginContext): EditResult | null {
   const formatted: string[] = [];
+  const tabSize = ctx.settings.tabSize;
   let depth = 0;
 
   for (const rawLine of ctx.lines) {
     const trimmed = rawLine.trim();
     if (trimmed === "") continue;
 
-    // split line if multiple statements on one line (e.g. "}, {")
-    // but keep strings intact
     const tokens = tokenizeLine(trimmed);
 
     for (const token of tokens) {
       const t = token.trim();
       if (t === "") continue;
 
-      // dedent for closing brackets
       const startsWithClose = /^[\]\}]/.test(t);
       if (startsWithClose) depth = Math.max(0, depth - 1);
 
-      formatted.push(" ".repeat(depth * TAB_SIZE) + t);
+      formatted.push(" ".repeat(depth * tabSize) + t);
 
-      // indent after opening brackets (at end of token)
-      const stripped = t.replace(/"(?:[^"\\]|\\.)*"/g, ""); // remove strings
+      const stripped = t.replace(/"(?:[^"\\]|\\.)*"/g, "");
       const opens = (stripped.match(/[\{\[]/g) || []).length;
       const closes = (stripped.match(/[\}\]]/g) || []).length;
       depth = Math.max(0, depth + opens - closes + (startsWithClose ? 1 : 0));
@@ -211,7 +311,6 @@ function formatByBrackets(ctx: PluginContext): EditResult | null {
 }
 
 function tokenizeLine(line: string): string[] {
-  // split on brackets but keep them attached to content
   const result: string[] = [];
   let current = "";
   let inString = false;
@@ -243,7 +342,6 @@ function tokenizeLine(line: string): string[] {
       continue;
     }
 
-    // split after opening bracket or before closing bracket
     if (ch === "{" || ch === "[") {
       current += ch;
       result.push(current);
@@ -251,7 +349,6 @@ function tokenizeLine(line: string): string[] {
     } else if (ch === "}" || ch === "]") {
       if (current.trim()) result.push(current);
       current = ch;
-      // look ahead: if comma or more closing follows, attach it
       while (i + 1 < line.length && (line[i + 1] === "," || line[i + 1] === " ")) {
         current += line[++i];
       }
